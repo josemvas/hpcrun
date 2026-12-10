@@ -389,7 +389,18 @@ def submit_single_job(indir, inputname, filtergroups):
         except NotAbsolutePathError:
             outdir = workdir / options.common.out
     else:
-        outdir = AbsPath(indir) / jobname
+        outdir = workdir / jobname
+
+    # Remote jobs mirror the output directory under ~ on the server and
+    # hpcsync copies results back into ~, so it must live inside $HOME.
+    if options.remote.remote_host:
+        homedir = AbsPath('~')
+        if os.path.commonpath([outdir, homedir]) != os.path.normpath(homedir):
+            print_failure(_('El directorio de salida {outdir} debe estar dentro de su directorio personal {homedir} para enviar trabajos remotos'), outdir=outdir, homedir=homedir)
+            return
+
+    # Path of the input that owns the output directory (without extension).
+    jobsource = indir/inputname
 
     literal_inputs = {}
     interpolated_inputs = {}
@@ -430,11 +441,51 @@ def submit_single_job(indir, inputname, filtergroups):
                     return
             except FileNotFoundError:
                 pass
-        if not set(outdir.listdir()).isdisjoint(f'{jobname}.{key}' for key in config.outputfiles):
-            prompt = _('Si corre este cálculo los archivos de salida existentes en el directorio {outdir} serán sobreescritos, ¿desea continuar de todas formas?').format(outdir=outdir)
-            if options.common.no or (not options.common.yes and not complete_binary_choice(prompt, truthy_options, falsy_options)):
-                print_failure(_('Cancelado por el usuario'))
+        # Refuse to reuse an output directory whose .job folder does not record
+        # this same input, so results from another job are never deleted. No
+        # option overrides this; the user must delete .job or the folder by hand.
+        if not options.common.proxy and jobdir.is_dir():
+            try:
+                with open(jobdir/'source', 'r') as f:
+                    owner = f.read().strip()
+            except FileNotFoundError:
+                print_failure(_('El trabajo "{jobname}" no se envió porque no se sabe a qué archivo de entrada pertenece el directorio de salida {outdir}, si desea reutilizarlo elimine manualmente el directorio {jobdir} o el directorio {outdir}'), jobname=jobname, outdir=outdir, jobdir=jobdir)
                 return
+            if owner != jobsource:
+                print_failure(_('El trabajo "{jobname}" no se envió porque el directorio de salida {outdir} pertenece a otro archivo de entrada ({owner}), si desea reutilizarlo elimine manualmente el directorio {jobdir} o el directorio {outdir}'), jobname=jobname, outdir=outdir, owner=owner, jobdir=jobdir)
+                return
+        # Ask before using a non-empty output directory (.job aside), listing
+        # what would be overwritten. --overwrite only answers for directories
+        # hpcrun created (with a .job folder that records this input, checked
+        # above); any other non-empty directory needs an interactive answer or
+        # manual cleanup. On the server side of a remote job (--proxy) there is
+        # no .job in the output directory and the client already checked
+        # ownership, so it counts as owned there.
+        contents = set(outdir.listdir()) - {'.job'}
+        if contents:
+            replaced = [f'{jobname}.{key}' for key in config.outputfiles]
+            if indir != outdir:
+                replaced += [f'{jobname}.{key}' for key in config.inputfiles]
+            replaced = sorted(contents.intersection(replaced))
+            owned = options.common.proxy or jobdir.is_dir()
+            if options.common.overwrite and owned:
+                pass
+            elif options.common.overwrite:
+                print_warning(_('El trabajo "{jobname}" no se envió porque el directorio de salida {outdir} no está vacío y no fue creado por {command}, --overwrite no se aplica a este directorio: corra el trabajo sin --overwrite para confirmar interactivamente o vacíe o elimine el directorio manualmente'), jobname=jobname, outdir=outdir, command=sysvars.commandname)
+                return
+            elif options.common.skip_existing:
+                print_failure(_('El trabajo "{jobname}" se omitió porque el directorio de salida {outdir} no está vacío'), jobname=jobname, outdir=outdir)
+                return
+            else:
+                if replaced:
+                    print(_('El directorio de salida {outdir} no está vacío, los siguientes archivos serán sobreescritos:').format(outdir=outdir))
+                    print(''.join(f'  {name}\n' for name in replaced), end='')
+                else:
+                    print(_('El directorio de salida {outdir} no está vacío, pero ninguno de sus archivos será sobreescrito').format(outdir=outdir))
+                prompt = _('¿Desea continuar de todas formas?')
+                if not complete_binary_choice(prompt, truthy_options, falsy_options):
+                    print_failure(_('Cancelado por el usuario'))
+                    return
         if indir != outdir:
             for ext in config.inputfiles:
                 (outdir/jobname%ext).unlink(missing_ok=True)
@@ -447,6 +498,17 @@ def submit_single_job(indir, inputname, filtergroups):
             if outdir.is_file():
                 print_failure(_('No se puede crear el directorio {outdir} porque existe un archivo con el mismo nombre'), outdir=outdir)
                 return
+
+    # Record which input owns this output directory.
+    if not options.common.proxy:
+        try:
+            jobdir.mkdir()
+        except FileExistsError:
+            if jobdir.is_file():
+                print_failure(_('No se puede crear el directorio {jobdir} porque existe un archivo con el mismo nombre'), jobdir=jobdir)
+                return
+        with open(jobdir/'source', 'w') as f:
+            f.write(jobsource)
 
     for path in literal_inputs:
         literal_inputs[path].copyfile(path)

@@ -39,9 +39,9 @@ def parse_args(command, config):
     hostgroup = group2.add_mutually_exclusive_group()
     hostgroup.add_argument('-N', '--nhost', type=int, metavar='#NODES', default=1, help='Requerir #NODES nodos de ejecución.')
     hostgroup.add_argument('--hosts', metavar='NODE', default=SUPPRESS, help='Solicitar nodos específicos de ejecución.')
-    yngroup = group2.add_mutually_exclusive_group()
-    yngroup.add_argument('--yes', action='store_true', help='Responder "si" a todas las preguntas.')
-    yngroup.add_argument('--no', action='store_true', help='Responder "no" a todas las preguntas.')
+    existgroup = group2.add_mutually_exclusive_group()
+    existgroup.add_argument('--overwrite', action='store_true', help='No preguntar antes de sobreescribir un directorio de salida creado previamente para el mismo archivo de entrada.')
+    existgroup.add_argument('--skip-existing', action='store_true', help='Omitir sin preguntar los trabajos cuyo directorio de salida no está vacío.')
 
     group3 = parser.add_argument_group('Opciones remotas')
     group3.name = 'remote'
